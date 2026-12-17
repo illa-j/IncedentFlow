@@ -1,0 +1,27 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Dependencies and build artifacts
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.next/
+out/
+dist/
+coverage/
+qa-artifacts/
+*.tsbuildinfo
+
+# Local environment files (templates are committed)
+.env
+.env.*
+!.env.example
+!.env.production.example
+!.env.railway.example
+*.local

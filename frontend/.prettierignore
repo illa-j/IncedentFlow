@@ -1,0 +1,12 @@
+node_modules
+.next
+out
+build
+coverage
+dist
+package-lock.json
+next-env.d.ts
+tsconfig.tsbuildinfo
+public
+src/app/fonts
+src/app/(marketing)/_components/data/globeDots.ts

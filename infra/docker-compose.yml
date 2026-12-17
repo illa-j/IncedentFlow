@@ -1,0 +1,316 @@
+name: incidentflow
+
+x-container-logging: &container-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-backend-build: &backend-build
+  context: ../backend
+  dockerfile: Dockerfile
+
+x-frontend-build: &frontend-build
+  context: ../frontend
+  dockerfile: Dockerfile
+  args:
+    INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000}
+    NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:8081}
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: incidentflow-db
+    logging: *container-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-incidentflow}
+      POSTGRES_USER: ${POSTGRES_USER:-incidentflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-incidentflow}
+    # Published on loopback so a backend run outside Docker can reach the same
+    # PostgreSQL instance; containers use the internal db:5432 address.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
+    # Tuned for a small single-host setup (1 CPU / 2 GB RAM).
+    shm_size: 256mb
+    command:
+      [
+        "postgres",
+        "-c",
+        "log_statement=none",
+        "-c",
+        "log_min_error_statement=panic",
+        "-c",
+        "log_error_verbosity=terse",
+        "-c",
+        "log_parameter_max_length_on_error=0",
+        "-c",
+        "max_connections=30",
+        "-c",
+        "shared_buffers=256MB",
+        "-c",
+        "effective_cache_size=768MB",
+        "-c",
+        "work_mem=4MB",
+        "-c",
+        "maintenance_work_mem=64MB",
+        "-c",
+        "wal_buffers=16MB",
+        "-c",
+        "checkpoint_completion_target=0.9",
+        "-c",
+        "random_page_cost=1.1",
+        "-c",
+        "effective_io_concurrency=200",
+        "-c",
+        "jit=off",
+      ]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: incidentflow-redis
+    logging: *container-logging
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--save",
+        "",
+        "--maxmemory",
+        "96mb",
+        "--maxmemory-policy",
+        "noeviction",
+      ]
+    volumes:
+      - redis_data:/data
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  migrator:
+    image: incidentflow-backend:latest
+    container_name: incidentflow-migrator
+    logging: *container-logging
+    build: *backend-build
+    command: ["alembic", "upgrade", "head"]
+    env_file:
+      - ${BACKEND_ENV_FILE:-../backend/.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-incidentflow}:${POSTGRES_PASSWORD:-incidentflow}@db:5432/${POSTGRES_DB:-incidentflow}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - incidentflow-net
+    restart: "no"
+
+  backend:
+    image: incidentflow-backend:latest
+    container_name: incidentflow-backend
+    logging: *container-logging
+    build: *backend-build
+    env_file:
+      - ${BACKEND_ENV_FILE:-../backend/.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-incidentflow}:${POSTGRES_PASSWORD:-incidentflow}@db:5432/${POSTGRES_DB:-incidentflow}
+      WEB_WORKERS: ${WEB_WORKERS:-1}
+      # Shared state for rate limiting and auto-ban across Uvicorn workers.
+      SECURITY_REDIS_URL: ${SECURITY_REDIS_URL:-redis://redis:6379/0}
+      # Trust only the Docker bridge, not every private range: nginx's identity
+      # comes from the compose network; client IP is passed in X-Forwarded-For.
+      SECURITY_TRUSTED_PROXIES: ${SECURITY_TRUSTED_PROXIES:-172.16.0.0/12}
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  worker:
+    image: incidentflow-backend:latest
+    container_name: incidentflow-worker
+    logging: *container-logging
+    build: *backend-build
+    command: ["arq", "adapters.worker.main.WorkerSettings"]
+    env_file:
+      - ${BACKEND_ENV_FILE:-../backend/.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-incidentflow}:${POSTGRES_PASSWORD:-incidentflow}@db:5432/${POSTGRES_DB:-incidentflow}
+      ARQ_REDIS_URL: redis://redis:6379/0
+      WORKER_REGION: ${WORKER_REGION:-default}
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test: ["CMD", "arq", "--check", "adapters.worker.main.WorkerSettings"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  bot:
+    image: incidentflow-backend:latest
+    container_name: incidentflow-bot
+    logging: *container-logging
+    build: *backend-build
+    command: ["python", "-m", "adapters.telegram.poller"]
+    env_file:
+      - ${BACKEND_ENV_FILE:-../backend/.env}
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-incidentflow}:${POSTGRES_PASSWORD:-incidentflow}@db:5432/${POSTGRES_DB:-incidentflow}
+      ARQ_REDIS_URL: redis://redis:6379/0
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test: ["CMD", "python", "-m", "adapters.telegram.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    image: incidentflow-frontend:latest
+    container_name: incidentflow-frontend
+    logging: *container-logging
+    build: *frontend-build
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: ${FRONTEND_NODE_OPTIONS:---max-old-space-size=448}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://backend:8000}
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  nginx:
+    image: incidentflow-nginx:latest
+    container_name: incidentflow-nginx
+    logging: *container-logging
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    ports:
+      - "${NGINX_PORT:-8080}:80"
+    volumes:
+      # Persistent micro-cache for SSR HTML, Next assets and optimized images.
+      - nginx_cache:/var/cache/nginx
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    networks:
+      - incidentflow-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    name: incidentflow-postgres-data
+    driver: local
+  redis_data:
+    name: incidentflow-redis-data
+    driver: local
+  nginx_cache:
+    name: incidentflow-nginx-cache
+    driver: local
+
+networks:
+  incidentflow-net:
+    name: incidentflow-net
+    driver: bridge
