@@ -50,7 +50,7 @@ docker compose up -d --build
 - **D:** Next.js App Router із динамічними `[id]`/`[slug]`, 404 (`not-found.tsx`), `loading.tsx`, `error.tsx` з retry, модуль API, стани loading/error/empty, скасування запитів через `AbortSignal`.
 - **C:** спільний стан через Zustand (на рівні B), власні хуки, React Hook Form + Zod із POST/PATCH/DELETE і серверними помилками, axe 0 violations, діаграма потоку даних.
 - **B:** Zustand `workspace-store` із `persist`/`partialize`; Compound Components `Sheet` із Context для доступних діалогів (обґрунтування нижче).
-- **A:** TanStack Query для запитів, мутацій та інвалідації; Zustand для UI-стану; memo/Profiler-оптимізації; Vitest + RTL (33 файли, 92 тести); strict TypeScript без `any`.
+- **A:** TanStack Query для запитів, мутацій та інвалідації; Zustand для UI-стану; memo/Profiler-оптимізації; Vitest + RTL (34 файли, 93 тести); strict TypeScript без `any`.
 
 ## Доступність (axe) і keyboard QA
 
@@ -87,7 +87,7 @@ API та тести на контекст/focus trap. Патерн викори�
 ```bash
 cd backend && uv run ruff check src tests && uv run pytest   # 144 passed
 cd frontend && npm run format:check && npm run lint && npm run typecheck
-npm test                                                     # 33 файли, 92 тести
+npm test                                                     # 34 файли, 93 тести
 npm run build
 ```
 
@@ -431,6 +431,9 @@ flowchart TD
   Zustand -->|"monitorStatus, monitorQuery (applied after debounce)"| MonitorsListSection
   Zustand -->|"monitorStatus, monitorQuery, resetCount"| MonitorToolbar
   ConsoleNav -.->|"openCreateMonitor"| Zustand
+  MonitorsHeader -.->|"openCreateMonitor"| Zustand
+  ConsoleMobileHeader -.->|"openCreateMonitor"| Zustand
+  MonitorsListSection -.->|"openCreateMonitor"| Zustand
   CreateMonitorSheet -.->|"setCreateMonitorOpen"| Zustand
   MonitorToolbar -.->|"setMonitorStatus / setMonitorQuery (250ms debounce)"| Zustand
   MonitorDetailView -.->|"rememberMonitor"| Zustand

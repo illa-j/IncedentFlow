@@ -51,11 +51,7 @@ export function AdminUserDetailView({ userId }: { readonly userId: string }) {
   if (query.isError || !user) {
     return (
       <AdminUserDetailError
-        message={
-          query.error instanceof Error
-            ? query.error.message
-            : 'Unable to load this user.'
-        }
+        error={query.error ?? new Error('Unable to load this user.')}
         onRetry={() => void query.refetch()}
       />
     );
